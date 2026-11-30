@@ -12,6 +12,7 @@
  */
 
 import { iniadFormLogin } from "./auth/form-login.js";
+import { checkLoginRate } from "./auth/rate-limit.js";
 import { indexHtml } from "./ui.js";
 import { issueSessionToken } from "./auth/session.js";
 import { unauthorized, verifyBearer } from "./auth/verify.js";
@@ -25,10 +26,10 @@ export interface Env {
   AUTH_SECRET: string;
 }
 
-function json(data: unknown, status = 200): Response {
+function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return Response.json(data, {
     status,
-    headers: { "cache-control": "no-store" },
+    headers: { "cache-control": "no-store", ...extraHeaders },
   });
 }
 
@@ -105,6 +106,21 @@ export default {
       if (!username || !password) {
         return json({ error: "username and password required" }, 400);
       }
+
+      // 総当たり対策: IP とユーザー名の単位で回数制限
+      const ip =
+        request.headers.get("cf-connecting-ip") ??
+        request.headers.get("x-forwarded-for") ??
+        "unknown";
+      const rate = await checkLoginRate(env.DB, ip, username);
+      if (!rate.ok) {
+        return json(
+          { error: "rate_limited", detail: `retry after ${rate.retryAfterSec}s` },
+          429,
+          { "retry-after": String(rate.retryAfterSec) },
+        );
+      }
+
       try {
         const result = await iniadFormLogin(username, password);
         if (!result.ok) {

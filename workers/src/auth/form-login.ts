@@ -108,12 +108,23 @@ export async function iniadFormLogin(
     absorbSetCookie(jar, loginRes);
   }
 
-  const failed = loginRes.ok && (await loginRes.clone().text()).includes("kc-form-login");
-  if (failed) {
-    return { ok: false, finalUrl: loginRes.url, error: "invalid username or password" };
-  }
+  const finalUrl = loginRes.url;
+  const bodyText = loginRes.ok ? await loginRes.text() : "";
+  // 消去法ではなく「Moocs に到達し、ログインフォームが残っていない」で成功判定する
+  const onKeycloak =
+    /accounts\.iniad\.org|kc-form-login|openid-connect/i.test(finalUrl) ||
+    bodyText.includes("kc-form-login");
+  const onMoocs = finalUrl.includes("moocs.iniad.org");
+  const hasSession = Object.values(jar).some((v) => v.length > 8);
+
   if (!loginRes.ok) {
-    return { ok: false, finalUrl: loginRes.url, error: `login failed: ${loginRes.status}` };
+    return { ok: false, finalUrl, error: `login failed: ${loginRes.status}` };
   }
-  return { ok: true, finalUrl: loginRes.url };
+  if (onKeycloak || !onMoocs) {
+    return { ok: false, finalUrl, error: "invalid username or password" };
+  }
+  if (!hasSession) {
+    return { ok: false, finalUrl, error: "no session cookie after login" };
+  }
+  return { ok: true, finalUrl };
 }
