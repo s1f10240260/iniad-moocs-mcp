@@ -84,7 +84,7 @@ curl -sS -X POST https://moocs-mcp.<your-subdomain>.workers.dev/login \
 
 | ツール | 役割 |
 |---|---|
-| `list_courses` | コースと講義 ID（`2026/CODE/LL`）一覧 |
+| `list_courses` | コース一覧と各コースの講義数。`include_lectures: true` で全講義 ID（`2026/CODE/LL`）も返す |
 | `get_lecture_info` | 講義詳細。`2026/INI201/02` / `2026/INI201` / `INI201` |
 | `search_content` | クイズ・課題本文の部分一致検索（`limit` は 1–50） |
 | `get_contents` | クイズ・課題 HTML |

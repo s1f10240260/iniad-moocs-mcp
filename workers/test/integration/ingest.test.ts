@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { run } from "../../ingest/cli.js";
 import { toBigramQuery } from "../../src/search/bigram.js";
+import { listCoursesWithLectureCount, listCoursesWithLectures } from "../../src/search/query.js";
 import { d1Query, runWrangler, type WranglerTarget } from "../../ingest/wrangler.js";
 
 const WORKERS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -229,6 +230,32 @@ describe("ingest (local D1 + R2)", () => {
       expect(summary).toMatchObject({ rejected: 1, contents: 5 });
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("list_courses のクエリ（ローカル D1）", () => {
+  /** prepare().bind().all() だけを d1Query で動かす D1Database の代わり（バインド変数を使わない SQL 専用） */
+  const localDb = {
+    prepare: (sql: string) => ({ bind: () => ({ all: async () => ({ results: await q(sql) }) }) }),
+  } as never;
+
+  it("講義数を集計し、講義のないコースも 0 件で返す", async () => {
+    await q("INSERT INTO courses (id, year, code, name) VALUES ('2026/ZZZ999', 2026, 'ZZZ999', '講義なし')");
+    try {
+      const summary = await listCoursesWithLectureCount(localDb);
+      expect(summary.map((c) => [c.id, c.lecture_count])).toEqual([
+        ["2026/INI201", 3],
+        ["2026/ZZZ999", 0],
+      ]);
+
+      const full = await listCoursesWithLectures(localDb);
+      expect(full.map((c) => [c.id, c.lecture_count, c.lectures.map((l) => l.id)])).toEqual([
+        ["2026/INI201", 3, ["2026/INI201/01", "2026/INI201/02", "2026/INI201/03"]],
+        ["2026/ZZZ999", 0, []],
+      ]);
+    } finally {
+      await q("DELETE FROM courses WHERE id = '2026/ZZZ999'");
     }
   });
 });
