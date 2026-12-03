@@ -12,7 +12,11 @@ import {
   resolveLecture,
   slidesR2Key,
 } from "../search/lookup.js";
-import { listCourses, searchContents } from "../search/query.js";
+import {
+  listCoursesWithLectureCount,
+  listCoursesWithLectures,
+  searchContents,
+} from "../search/query.js";
 
 export interface Env {
   DB: D1Database;
@@ -37,8 +41,17 @@ const TOOLS = [
   },
   {
     name: "list_courses",
-    description: "登録済みコースと講義 ID 一覧を返す（講義 ID は 2026/CODE/LL 形式）",
-    inputSchema: { type: "object", properties: {} },
+    description:
+      "登録済みコースの一覧と各コースの講義数を返す。講義 ID（2026/CODE/LL 形式）が必要なら get_lecture_info にコース（例: INI201）を渡す。全コースの講義一覧をまとめて取るときだけ include_lectures: true にする（応答が大きい）",
+    inputSchema: {
+      type: "object",
+      properties: {
+        include_lectures: {
+          type: "boolean",
+          description: "true なら全コースの講義一覧も返す（既定 false）",
+        },
+      },
+    },
   },
   {
     name: "get_lecture_info",
@@ -90,23 +103,18 @@ export async function mcpCallTool(
   args: Record<string, unknown>,
 ): Promise<unknown> {
   if (name === "list_courses") {
-    const courses = await listCourses(env.DB);
-    const out: {
-      id: string;
-      year: number;
-      code: string;
-      name: string;
-      lectures: { id: string; number: number; title: string }[];
-    }[] = [];
-    for (const c of courses) {
-      const lec = await env.DB.prepare(
-        "SELECT id, number, title FROM lectures WHERE course_id = ?1 ORDER BY number",
-      )
-        .bind(c.id)
-        .all<{ id: string; number: number; title: string }>();
-      out.push({ ...c, lectures: lec.results ?? [] });
+    const include = args.include_lectures;
+    if (include !== undefined && typeof include !== "boolean") {
+      throw new Error("include_lectures must be a boolean");
     }
-    return { courses: out };
+    if (include) {
+      return { courses: await listCoursesWithLectures(env.DB) };
+    }
+    // AI が最初に呼ぶツールなので、全講義は返さず文脈を節約する
+    return {
+      courses: await listCoursesWithLectureCount(env.DB),
+      hint: "講義一覧は get_lecture_info の lecture_id にコース（例: INI201）を渡すと取得できます",
+    };
   }
   if (name === "search_content") {
     const q = String(args.q ?? "");
