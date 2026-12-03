@@ -236,8 +236,19 @@ describe("ingest (local D1 + R2)", () => {
 
 describe("list_courses のクエリ（ローカル D1）", () => {
   /** prepare().bind().all() だけを d1Query で動かす D1Database の代わり（バインド変数を使わない SQL 専用） */
+  let pending: Promise<unknown> = Promise.resolve();
   const localDb = {
-    prepare: (sql: string) => ({ bind: () => ({ all: async () => ({ results: await q(sql) }) }) }),
+    prepare: (sql: string) => ({
+      bind: () => ({
+        all: () => {
+          // クエリごとに wrangler を起動するので、並列に呼ばれると同じ SQLite ファイルを取り合って
+          // SQLITE_BUSY になる。本番の D1 バインディングでは起きないので、ここで 1 本ずつに並べる
+          const run = pending.then(() => q(sql)).then((results) => ({ results }));
+          pending = run.catch(() => undefined);
+          return run;
+        },
+      }),
+    }),
   } as never;
 
   it("講義数を集計し、講義のないコースも 0 件で返す", async () => {
