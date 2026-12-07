@@ -15,10 +15,9 @@ import { parseArgs } from "node:util";
 
 import { htmlToText, sanitizeHtml } from "./html.js";
 import { addJsonl, emptyManifest, type Manifest } from "./manifest.js";
-import { pdfToText } from "./pdf.js";
+import { buildChunkReindexStatements, buildSlideTextStatements, pagesFileFor, parseSlidePages, slideTextStatus } from "./slides.js";
 import { buildAliasStatements, buildReindexStatements, buildStatements, type ContentRow, type ReindexRow } from "./sql.js";
-import { toBigramText } from "../src/search/bigram.js";
-import { d1ExecuteFile, d1Query, r2Get, r2Put, type WranglerTarget } from "./wrangler.js";
+import { d1ExecuteFile, d1Query, r2Put, type WranglerTarget } from "./wrangler.js";
 
 export const EXIT_RUNTIME = 1;
 const EXIT_USAGE = 2;
@@ -31,7 +30,6 @@ const USAGE = `usage: ingest --out <dir> --jsonl <file> [--jsonl <file> ...] [op
   --remote             本番の D1 / R2 に反映する（既定はローカル）
   --persist-to <dir>   ローカル D1 / R2 の永続化先
   --force-upload       ハッシュが同じ PDF も R2 に再アップロードする
-  --backfill-slide-text  既存スライドの content_text を R2 の PDF から埋める（--out/--jsonl 不要）
   --reindex            D1 の全行の *_bg を元列から作り直す（--out/--jsonl 不要）
   --concurrency <n>    R2 アップロード並列数（既定: ローカル 1 / リモート 4）
   --retries <n>        wrangler 呼び出しの再試行回数（既定 3）
@@ -46,7 +44,6 @@ interface Options {
   jsonl: string[];
   aliases?: string;
   forceUpload: boolean;
-  backfillSlideText: boolean;
   reindex: boolean;
   concurrency: number;
   retries: number;
@@ -66,7 +63,6 @@ function parseOptions(argv: string[]): Options {
         remote: { type: "boolean", default: false },
         "persist-to": { type: "string" },
         "force-upload": { type: "boolean", default: false },
-        "backfill-slide-text": { type: "boolean", default: false },
         reindex: { type: "boolean", default: false },
         concurrency: { type: "string" },
         retries: { type: "string", default: "3" },
@@ -80,9 +76,8 @@ function parseOptions(argv: string[]): Options {
     throw new UsageError((e as Error).message);
   }
   if (values.help) throw new UsageError("");
-  const backfillSlideText = values["backfill-slide-text"] === true;
   const reindex = values.reindex === true;
-  if (!backfillSlideText && !reindex) {
+  if (!reindex) {
     if (!values.out) throw new UsageError("--out は必須です");
     if (!values.jsonl?.length) throw new UsageError("--jsonl を 1 つ以上指定してください");
   }
@@ -103,7 +98,6 @@ function parseOptions(argv: string[]): Options {
     jsonl: (values.jsonl ?? []).map((p) => path.resolve(p)),
     aliases: values.aliases && path.resolve(values.aliases),
     forceUpload: values["force-upload"],
-    backfillSlideText,
     reindex,
     concurrency,
     retries,
@@ -154,67 +148,6 @@ async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<v
   await Promise.all(workers);
 }
 
-/** content_text が空のスライドを R2 から埋める */
-async function backfillSlideText(
-  opts: Options,
-  emit: (event: Record<string, unknown>) => void,
-): Promise<number> {
-  const rows = await withRetry(opts.retries, () =>
-    d1Query<{ id: string; r2_key: string | null }>(
-      opts.target,
-      "SELECT id, r2_key FROM contents WHERE type = 'slide' AND (content_text IS NULL OR content_text = '')",
-    ),
-  );
-  emit({ event: "backfill_start", targets: rows.length });
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "moocs-backfill-"));
-  let updated = 0;
-  let failed = 0;
-  try {
-    const statements: string[] = [];
-    for (const r of rows) {
-      const key = r.r2_key ?? `${r.id}/slides.pdf`;
-      const dest = path.join(tmp, `${r.id.replace(/[\\/]/g, "_")}.pdf`);
-      try {
-        await withRetry(opts.retries, () => r2Get(opts.target, key, dest));
-      } catch {
-        emit({ event: "backfill_missing", id: r.id, key });
-        failed++;
-        continue;
-      }
-      const data = await readFile(dest);
-      const text = await pdfToText(data);
-      if (!text) {
-        // 画像 PDF（テキストレイヤなし）は検索対象にできない
-        emit({ event: "backfill_no_text_layer", id: r.id, key });
-        failed++;
-        continue;
-      }
-      const esc = (s: string) => s.replace(/'/g, "''");
-      statements.push(
-        `UPDATE contents SET content_text = '${esc(text)}', text_bg = '${esc(toBigramText(text))}' WHERE id = '${esc(r.id)}';`,
-      );
-      updated++;
-      if (statements.length >= 20) {
-        const f = path.join(tmp, `batch-${updated}.sql`);
-        await writeFile(f, statements.join("\n"), "utf8");
-        await withRetry(opts.retries, () => d1ExecuteFile(opts.target, f));
-        statements.length = 0;
-        emit({ event: "backfill_batch", updated });
-      }
-    }
-    if (statements.length > 0) {
-      const f = path.join(tmp, "batch-rest.sql");
-      await writeFile(f, statements.join("\n"), "utf8");
-      await withRetry(opts.retries, () => d1ExecuteFile(opts.target, f));
-      emit({ event: "backfill_batch", updated });
-    }
-  } finally {
-    await rm(tmp, { recursive: true, force: true });
-  }
-  emit({ event: "backfill_summary", targets: rows.length, updated, failed });
-  return 0;
-}
-
 /** D1 全行の *_bg を元列から作り直す */
 async function reindexBigram(
   opts: Options,
@@ -242,6 +175,22 @@ async function reindexBigram(
     },
   ];
   let updated = 0;
+  const execute = async (table: string, statements: string[]) => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "moocs-reindex-"));
+    try {
+      for (let i = 0; i < statements.length; i += 50) {
+        const chunk = statements.slice(i, i + 50);
+        const f = path.join(tmp, `${table}-${i}.sql`);
+        await writeFile(f, chunk.join("\n"), "utf8");
+        await withRetry(opts.retries, () => d1ExecuteFile(opts.target, f));
+        updated += chunk.length;
+        emit({ event: "reindex_batch", table, statements: chunk.length });
+      }
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  };
+
   for (const p of plans) {
     const rows = await withRetry(opts.retries, () =>
       d1Query<Record<string, string | null>>(opts.target, p.select),
@@ -251,22 +200,26 @@ async function reindexBigram(
       for (const col of p.sources) sources[col] = r[col] ?? "";
       return { id: String(r.id), sources };
     });
-    const statements = buildReindexStatements(p.table, reindexRows);
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "moocs-reindex-"));
-    try {
-      for (let i = 0; i < statements.length; i += 50) {
-        const chunk = statements.slice(i, i + 50);
-        const f = path.join(tmp, `${p.table}-${i}.sql`);
-        await writeFile(f, chunk.join("\n"), "utf8");
-        await withRetry(opts.retries, () => d1ExecuteFile(opts.target, f));
-        updated += chunk.length;
-        emit({ event: "reindex_batch", table: p.table, statements: chunk.length });
-      }
-    } finally {
-      await rm(tmp, { recursive: true, force: true });
-    }
+    await execute(p.table, buildReindexStatements(p.table, reindexRows));
     emit({ event: "reindex_table", table: p.table, rows: rows.length });
   }
+
+  // slide_chunks の text_bg は pages_json（JSON）から作るので別に回す。1 行が大きいので 100 行ずつ読む
+  let lastRid = 0;
+  let chunkRows = 0;
+  for (;;) {
+    const rows = await withRetry(opts.retries, () =>
+      d1Query<{ rid: number; pages_json: string }>(
+        opts.target,
+        `SELECT rid, pages_json FROM slide_chunks WHERE rid > ${lastRid} ORDER BY rid LIMIT 100`,
+      ),
+    );
+    if (rows.length === 0) break;
+    lastRid = rows[rows.length - 1].rid;
+    chunkRows += rows.length;
+    await execute("slide_chunks", buildChunkReindexStatements(rows));
+  }
+  emit({ event: "reindex_table", table: "slide_chunks", rows: chunkRows });
   emit({ event: "reindex_summary", statements: updated });
   return 0;
 }
@@ -286,9 +239,6 @@ export async function run(argv: string[]): Promise<number> {
   const events = opts.dryRun ? process.stderr : process.stdout;
   const emit = (event: Record<string, unknown>) => events.write(`${JSON.stringify(event)}\n`);
 
-  if (opts.backfillSlideText) {
-    return backfillSlideText(opts, emit);
-  }
   if (opts.reindex) {
     return reindexBigram(opts, emit);
   }
@@ -318,6 +268,8 @@ export async function run(argv: string[]): Promise<number> {
   const rows: ContentRow[] = [];
   const uploads: { key: string; file: string; id: string }[] = [];
   const missing: string[] = [];
+  const slideTexts = new Map<string, string[]>();
+  const invalidSlideText: string[] = [];
 
   for (const c of manifest.contents.values()) {
     const abs = path.join(opts.out, ...c.file.split("/"));
@@ -331,8 +283,19 @@ export async function run(argv: string[]): Promise<number> {
     if (c.type === "slide") {
       const sha256 = createHash("sha256").update(data).digest("hex");
       if (known.get(c.id) !== sha256) uploads.push({ key: c.file, file: abs, id: c.id });
-      const contentText = await pdfToText(data);
-      rows.push({ ...c, contentHtml: "", contentText, r2Key: c.file, sha256 });
+      const pages = await readSlidePages(opts.out, c.file, (reason) => {
+        invalidSlideText.push(c.id);
+        emit({ event: "invalid_slide_text", id: c.id, reason });
+      });
+      if (pages) slideTexts.set(c.id, pages);
+      rows.push({
+        ...c,
+        contentHtml: "",
+        contentText: "",
+        r2Key: c.file,
+        sha256,
+        slideText: pages && { status: slideTextStatus(pages), pageCount: pages.length },
+      });
     } else {
       const html = data.toString("utf8");
       rows.push({ ...c, contentHtml: sanitizeHtml(html), contentText: htmlToText(html), r2Key: null, sha256: null });
@@ -341,13 +304,21 @@ export async function run(argv: string[]): Promise<number> {
   for (const id of missing) emit({ event: "missing_file", id });
 
   const { statements, oversized } = buildStatements(manifest, rows);
+  // slide_chunks は contents を参照するので contents の upsert の後に流す
+  for (const [id, pages] of slideTexts) {
+    if (oversized.includes(id)) continue;
+    const built = buildSlideTextStatements(id, pages);
+    statements.push(...built.statements);
+    for (const chunk of built.oversized) oversized.push(`${id}#chunk${chunk}`);
+  }
   // 別名は manifest に関係なくファイルの内容をそのまま反映する（courses の upsert の後に流す）
   if (aliases) statements.push(...buildAliasStatements(aliases));
   for (const id of oversized) emit({ event: "oversized", id });
   const sql = `${statements.join("\n")}\n`;
   // Collector との契約違反があれば CI で気付けるよう失敗扱いにする（正常分は反映する）。
   // collector_errors はリトライ後スキップの想定内なので成功扱い
-  const exitCode = manifest.rejected.length + missing.length + oversized.length > 0 ? EXIT_RUNTIME : 0;
+  const failures = manifest.rejected.length + missing.length + oversized.length + invalidSlideText.length;
+  const exitCode = failures > 0 ? EXIT_RUNTIME : 0;
 
   if (opts.dryRun) {
     process.stdout.write(sql);
@@ -382,6 +353,32 @@ export async function run(argv: string[]): Promise<number> {
     rejected: manifest.rejected.length,
     missing_files: missing.length,
     oversized: oversized.length,
+    slide_texts: slideTexts.size,
+    invalid_slide_texts: invalidSlideText.length,
   });
   return exitCode;
+}
+
+/**
+ * slides.pdf の隣にある本文ファイル（slides.pages.json）を読む。
+ * 無ければ undefined（その回はスライドの本文に触れない）。形が違えば onInvalid を呼んで undefined
+ */
+async function readSlidePages(
+  out: string,
+  pdfFile: string,
+  onInvalid: (reason: string) => void,
+): Promise<string[] | undefined> {
+  let raw: string;
+  try {
+    raw = await readFile(path.join(out, ...pagesFileFor(pdfFile).split("/")), "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw e;
+  }
+  try {
+    return parseSlidePages(raw);
+  } catch (e) {
+    onInvalid((e as Error).message);
+    return undefined;
+  }
 }

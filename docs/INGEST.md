@@ -38,7 +38,7 @@ npm run ingest -- \
 | `--retries` | wrangler 呼び出し（D1 / R2）の再試行回数。指数バックオフ（既定 3） |
 | `--dry-run` | D1 / R2 に触れず SQL を stdout に出す（イベントは stderr） |
 
-出力は JSON Lines（`uploaded` / `rejected` / `missing_file` / `oversized` / `warning` / `summary`）。
+出力は JSON Lines（`uploaded` / `rejected` / `missing_file` / `oversized` / `invalid_slide_text` / `warning` / `summary`）。
 
 exit code は Collector と同じ契約: **成功 0 / 実行時失敗 1 / 引数不足 2**。
 契約違反の行（`rejected`）・ファイル欠落・D1 文長超過があった場合は、正常分を反映したうえで 1 を返す。
@@ -49,6 +49,7 @@ Collector の `error` イベント（3 回リトライ後スキップ）は想�
 1. JSONL の `done` イベントから course / lecture / content を組み立てる（同じキーは後勝ち）
 2. `file` が契約どおりのパスか検証（それ以外は `rejected`。パストラバーサル対策も兼ねる）
 3. スライド PDF の sha256 を D1 の既存値と比べ、**変わったものだけ** R2 にアップロード
+   - 隣に `slides.pages.json` があれば、ページごとの本文を `slide_chunks` に入れる（下の「スライド本文」）
 4. R2 → D1 の順で反映（D1 が存在しない R2 オブジェクトを指さないように）
 5. D1 は `INSERT ... ON CONFLICT(id) DO UPDATE ... WHERE <値が変わった>` で upsert
    - 再実行しても行数・`rid`・`updated_at` が変わらない
@@ -89,6 +90,26 @@ trigram は **2 文字以下の語（「課題」「統計」など）を検索�
 - トレードオフ: 索引用の `*_bg` 列のぶん D1 の容量が増える（本文の約 2〜3 倍）。無料枠 5GB に対して問題ない見込み。
 - **分割方法を変えたら再索引が必要**: `npm run reindex:bg`（= `ingest --reindex`）で全行の `*_bg` を元列から作り直す。差分取り込みでは更新されない列（`courses.code_bg` など）も揃う。
 
+### スライド本文
+
+PDF には文字が入っていない（moocs-collect の SVG → PDF 変換がフォントを読み込まず、文字を図形として描くため）。
+そこで collect-headless が **PDF にする前の SVG** から本文（`aria-label`）を取り出し、`slides.pdf` の隣に `slides.pages.json` を書く。
+PDF からの抽出（以前の `--backfill-slide-text`）は、取れる文字が無いので廃止した。
+
+- 保存先は `slide_chunks`（[`db/migrations/0003_slide_text.sql`](../db/migrations/0003_slide_text.sql)）。**1 行 = 連続した数ページ**
+  - 1 ページ 1 行だと全スライドで数万行 + FTS 更新になり、D1 Free の書き込み上限（1 日 10 万行）に当たりうる
+  - 1 スライド 1 行だと、長いスライドが 1 文 100KB の上限を超えて入らない
+  - 本文（`pages_json`）とバイグラム（`text_bg`）の合計が約 75KB に収まるようにページを先頭から詰める（[`workers/ingest/slides.ts`](../workers/ingest/slides.ts)）
+- 変わったチャンクだけ書き換え、ページが減って余ったチャンクは消す。再実行では書き込みも FTS 更新も起きない
+- `contents` のスライド行に `text_status` と `page_count` を入れる
+  - `NULL`: 本文をまだ取り込んでいない（`slides.pages.json` が無かった）。前回取り込んだ本文はそのまま残す
+  - `ok`: 本文あり / `no_text`: 全ページ文字なし（画像だけのスライド。チャンクは持たない）
+- Workers 側
+  - `get_slides` はページ単位で本文を返す（`pages: "3-10"` など。1 回約 15,000 字まで、続きは `next_page`）
+  - `search_content` はスライド本文も引き、語のあるページ番号（`pages`）を返す。クイズ・課題とは bm25 の値で混ぜて並べる
+- 既存のスライドは PDF から本文を作れないので、収集のローテーション（約 7 日で一巡）で順に埋まる
+- バイグラムの分割を変えたときは `npm run reindex:bg` が `slide_chunks.text_bg` も作り直す
+
 ## Collector への入力契約（要合意）
 
 `docs/WORK_SPLIT.md` の固定事項（ID・パス・`start`/`done`/`error`・exit code）は変えていない。
@@ -103,6 +124,12 @@ trigram は **2 文字以下の語（「課題」「統計」など）を検索�
 
 - `course_name` / `lecture_title` は任意。`collect` crate の `Course.name` / `Lecture.name` をそのまま出してほしい。
   無い場合、コース名はコードで仮登録し、既存の名前は上書きしない。
+- `slides.pdf` と同じディレクトリに `slides.pages.json` を書く（PDF より先に書く）。形は次のとおりで、配列の順 = PDF のページ順。
+  文字の無いページは `""`。ファイルが無ければ ingest は本文に触らない（壊れていれば `invalid_slide_text` を出して exit 1）。
+
+```json
+{"pages": ["1 ページ目の本文", "", "3 ページ目の本文"]}
+```
 
 ### contents-collector（クイズ・課題）
 
@@ -120,7 +147,7 @@ trigram は **2 文字以下の語（「課題」「統計」など）を検索�
 - 本番 D1 での検索検証：`wrangler.toml` の `database_id` が `REPLACE_ME` のままなので、D1 作成後に `npm run db:remote` → `ingest --remote` で確認する。
 - 1 回目の本番投入は全 PDF をアップロードするため時間がかかる（wrangler 1 プロセス / ファイル）。
   CI の 60 分に収まらなければ、R2 の S3 互換 API での一括アップロードに切り替える。
-- スライド本文の全文検索（PDF → テキスト抽出）は未対応。`slide` 行の `content_text` は空。
+- スライド行の `content_text` は空のまま（本文は `slide_chunks`）。1 チャンクに収まらないほど長い 1 ページは末尾を切る。
 - D1 の 1 文 100KB 制限を超える contents は `oversized` として投入しない。
   バイグラム列も同じ文に入るため、日本語本文でおよそ 7,000 字が上限の目安。
   実データで頻発するなら、D1 HTTP API のバインド変数での投入に切り替える（バインド値は 1 行 2MB まで）。

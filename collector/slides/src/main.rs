@@ -113,6 +113,22 @@ async fn save_pdf_atomic(doc: &mut lopdf::Document, out: &Path) -> Result<(), an
     Ok(())
 }
 
+/// slides.pdf と同じディレクトリに置く、ページごとの本文（ingest が読む）
+fn pages_json_path(pdf: &Path) -> PathBuf {
+    pdf.with_file_name("slides.pages.json")
+}
+
+/// `{"pages": ["1 ページ目", ...]}` を一時ファイル経由で書く
+async fn save_pages_json_atomic(texts: &[String], out: &Path) -> Result<(), anyhow::Error> {
+    let tmp = out.with_extension("json.tmp");
+    if let Some(dir) = out.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    tokio::fs::write(&tmp, serde_json::to_vec(&json!({ "pages": texts }))?).await?;
+    tokio::fs::rename(&tmp, out).await?;
+    Ok(())
+}
+
 /// CODE との完全一致（大文字小文字無視）。部分一致はしない（CI での誤爆防止）
 fn course_matches_code(course: &Course, want_code: &str) -> bool {
     course_code(course.key.slug.value())
@@ -226,7 +242,12 @@ async fn save_lecture_slides(
 
     // 1 レクチャー = 1 PDF（全ページ SVG を連結して convert）
     let combined = SlideContent::new(contents[0].page_key.clone(), all_svgs);
+    // 各ページ（SVG 1 枚 = PDF 1 ページ）の本文。PDF からは取れない: `pdf::convert` はフォントを読み込まずに
+    // SVG を変換するので、文字が PDF に残らない。Google スライドの SVG は図形ごとの文字列を `aria-label` に持っている
+    let texts = combined.get_texts();
     let mut doc = pdf::convert(&combined)?;
+    // done を出す前に両方そろえる（ingest は done の file を見て隣の本文ファイルを読む）
+    save_pages_json_atomic(&texts, &pages_json_path(&out)).await?;
     save_pdf_atomic(&mut doc, &out).await?;
 
     let pages_count = doc.get_pages().len();
@@ -271,6 +292,46 @@ mod tests {
             message: "x".into(),
             context: None,
         }));
+    }
+
+    /// 依存している moocs-collect の挙動を固定する（rev を上げたときに気づけるように）。
+    /// SlideContent::get_texts() は SVG ごとにこれを改行で連結する
+    #[test]
+    fn page_text_comes_from_aria_labels() {
+        use collect::ProcessedSvg;
+        let svgs = vec![
+            ProcessedSvg::new(
+                r#"<svg><g role="img" aria-label="確率分布"><path/></g><g role="img" aria-label="KL &amp; JS"><path/></g></svg>"#,
+                0,
+            ),
+            // 画像だけのページは空文字（ページ番号をずらさないため要素は残す）
+            ProcessedSvg::new(r#"<svg><image xlink:href="x"/></svg>"#, 1),
+        ];
+        let texts: Vec<String> = svgs.iter().map(|svg| svg.get_texts().join("\n")).collect();
+        assert_eq!(texts, vec!["確率分布\nKL & JS".to_string(), String::new()]);
+    }
+
+    #[test]
+    fn pages_json_sits_next_to_pdf() {
+        let pdf = Path::new("out/2026/INI201/02/slides.pdf");
+        assert_eq!(
+            pages_json_path(pdf),
+            Path::new("out/2026/INI201/02/slides.pages.json")
+        );
+    }
+
+    #[tokio::test]
+    async fn save_pages_json_writes_pages_array() {
+        let dir = std::env::temp_dir().join(format!("collect-headless-test-{}", std::process::id()));
+        let out = dir.join("slides.pages.json");
+        save_pages_json_atomic(&["a".to_string(), String::new()], &out)
+            .await
+            .unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        assert_eq!(written, json!({ "pages": ["a", ""] }));
+        assert!(!out.with_extension("json.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
