@@ -42,6 +42,7 @@ pre { white-space: pre-wrap; word-break: break-word; }
         <option value="">すべて</option>
         <option value="quiz">クイズ</option>
         <option value="assignment">課題</option>
+        <option value="slide">スライド</option>
       </select>
       <button type="submit">検索</button>
     </form>
@@ -101,7 +102,8 @@ $("searchForm").addEventListener("submit", async (e) => {
     el.className = "card";
     el.innerHTML = "<strong></strong><div class='meta'></div><pre></pre>";
     el.querySelector("strong").textContent = hit.id;
-    el.querySelector(".meta").textContent = hit.type + " · " + (hit.title || "");
+    const pages = hit.pages && hit.pages.length ? " · p. " + hit.pages.join(", ") : "";
+    el.querySelector(".meta").textContent = hit.type + " · " + (hit.title || "") + pages;
     el.querySelector("pre").textContent = hit.snippet || "";
     $("results").appendChild(el);
   }

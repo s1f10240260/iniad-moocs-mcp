@@ -13,7 +13,6 @@
     "db:local": "wrangler d1 migrations apply moocs-mcp --local",
     "db:remote": "wrangler d1 migrations apply moocs-mcp --remote",
     "ingest": "tsx ingest/main.ts",
-    "backfill:slide-text": "tsx ingest/main.ts --backfill-slide-text --remote",
     "reindex:bg": "tsx ingest/main.ts --reindex --remote",
     "ingest:fixture": "tsx ingest/main.ts --out ../tests/fixtures/sample-out --jsonl ../tests/fixtures/sample-out/collect-slides.jsonl --jsonl ../tests/fixtures/sample-out/collect-contents.jsonl --aliases ../tests/fixtures/sample-out/aliases.json",
     "test": "vitest run test/unit",
@@ -22,8 +21,7 @@
   "dependencies": {
     "@cloudflare/workers-types": "^4.20250901.0",
     "@modelcontextprotocol/sdk": "^1.0.0",
-    "jose": "^6.2.12",
-    "unpdf": "^1.9.1"
+    "jose": "^6.2.12"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",

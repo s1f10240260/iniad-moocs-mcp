@@ -31,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # unpdf は Node 22 以上が必要（Node 20 では PDF の本文が空になる）
+      # 本番の収集（collect.yml）・デプロイと同じ Node を使う
       - name: Setup Node
         uses: actions/setup-node@v4
         with:

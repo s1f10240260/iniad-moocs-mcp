@@ -37,7 +37,7 @@ cargo build
 cd collector/contents
 uv sync   # または venv + pip install -e .
 
-# workers — TypeScript（Node 22 以上。Node 20 だと PDF の本文抽出が空になる）
+# workers — TypeScript（Node 22 以上）
 cd workers
 npm install
 npm test
@@ -86,12 +86,12 @@ curl -sS -X POST https://moocs-mcp.<your-subdomain>.workers.dev/login \
 |---|---|
 | `list_courses` | コースと講義 ID（`2026/CODE/LL`）一覧 |
 | `get_lecture_info` | 講義詳細。`2026/INI201/02` / `2026/INI201` / `INI201` |
-| `search_content` | クイズ・課題本文の部分一致検索（`limit` は 1–50） |
+| `search_content` | クイズ・課題・スライド本文の部分一致検索。スライドは語のあるページ番号も返す（`limit` は 1–50） |
 | `get_contents` | クイズ・課題 HTML |
-| `get_slides` | スライド PDF の R2 キーとダウンロードパス |
+| `get_slides` | スライドのページごとの本文（`pages: "3-10"` で範囲指定）と PDF のダウンロードパス |
 
 ### 4. 既知の制限
 
 - トークンは **30 日**で失効。切れたら `/login` で取り直し
-- スライド PDF は画像のため本文検索対象外（メタデータ＋ダウンロードのみ）
+- スライド本文は収集のたびに順に入る（入っていないスライドは `get_slides` が `text_status: "pending"` を返す）。文字の無い画像だけのページは読めない
 - REST: `GET /health`（公開）、`GET /api/search` / `/api/courses` / `/api/slides/...`（Bearer 必須）

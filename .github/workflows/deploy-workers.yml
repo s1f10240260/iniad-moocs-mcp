@@ -42,5 +42,7 @@ jobs:
             echo "AUTH_SECRET is empty — session tokens will not work"
             exit 1
           fi
+          # 新しい Worker が使う表・列を先に作る（適用済みなら何もしない）
+          npm run db:remote
           npx wrangler deploy
 
