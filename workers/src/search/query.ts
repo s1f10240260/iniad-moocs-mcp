@@ -84,3 +84,53 @@ export async function listCourses(
     .all<{ id: string; year: number; code: string; name: string }>();
   return (res.results ?? []) as never;
 }
+
+// D1 は 1 リクエストあたりのクエリ数に上限がある（Free プランは 50）。
+// コースごとに講義を引くとコース数に比例して上限に当たるので、以下はコース数によらずクエリ回数が一定になるように書く。
+
+export interface CourseSummary {
+  id: string;
+  year: number;
+  code: string;
+  name: string;
+  lecture_count: number;
+}
+
+export interface CourseWithLectures extends CourseSummary {
+  lectures: { id: string; number: number; title: string }[];
+}
+
+/** コース一覧と各コースの講義数（クエリ 1 回） */
+export async function listCoursesWithLectureCount(db: D1Database): Promise<CourseSummary[]> {
+  const res = await db
+    .prepare(
+      `SELECT c.id, c.year, c.code, c.name, COUNT(l.id) AS lecture_count
+       FROM courses c LEFT JOIN lectures l ON l.course_id = c.id
+       GROUP BY c.id
+       ORDER BY c.id`,
+    )
+    .bind()
+    .all<CourseSummary>();
+  return res.results ?? [];
+}
+
+/** コース一覧と全講義（クエリ 2 回。講義はコースごとに引かず、まとめて取ってから振り分ける） */
+export async function listCoursesWithLectures(db: D1Database): Promise<CourseWithLectures[]> {
+  const [courses, lectures] = await Promise.all([
+    listCourses(db),
+    db
+      .prepare("SELECT id, course_id, number, title FROM lectures ORDER BY course_id, number")
+      .bind()
+      .all<{ id: string; course_id: string; number: number; title: string }>(),
+  ]);
+  const byCourse = new Map<string, CourseWithLectures["lectures"]>();
+  for (const l of lectures.results ?? []) {
+    const list = byCourse.get(l.course_id) ?? [];
+    list.push({ id: l.id, number: l.number, title: l.title });
+    byCourse.set(l.course_id, list);
+  }
+  return courses.map((c) => {
+    const list = byCourse.get(c.id) ?? [];
+    return { ...c, lecture_count: list.length, lectures: list };
+  });
+}
