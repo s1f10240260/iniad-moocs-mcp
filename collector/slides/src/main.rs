@@ -80,6 +80,8 @@ enum Command {
 
 const EXIT_USAGE: u8 = 2;
 const EXIT_RUNTIME: u8 = 1;
+/// Moocs 側への負荷軽減（1 分あたりのリクエスト数を抑える。大学からの注意あり）
+const LECTURE_DELAY: Duration = Duration::from_secs(2);
 
 /// 1 講義の処理結果。skip を ok に混ぜない
 enum Outcome {
@@ -557,6 +559,9 @@ async fn main() -> ExitCode {
             if !show {
                 continue;
             }
+
+            // Moocs への連続アクセスを避ける
+            tokio::time::sleep(LECTURE_DELAY).await;
 
             emit(
                 cli.json,

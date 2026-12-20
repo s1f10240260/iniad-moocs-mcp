@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -19,6 +20,9 @@ from .contract import rel_content_path, slug_ll
 
 BASE = "https://moocs.iniad.org"
 ASSIGN_RE = re.compile(r"/assignments/(\d+)/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)")
+# Moocs 側への負荷軽減（1 分間のリクエスト数を抑える。大学からの注意あり）
+PAGE_DELAY_SEC = 2.0
+COURSE_DELAY_SEC = 1.5
 
 
 def login(page, user: str, password: str) -> None:
@@ -56,6 +60,7 @@ def discover_course(page, year: int, code: str) -> tuple[list[dict], list[dict]]
         lecture_id = f"{year}/{code}/{ll:02}"
         lectures.append({"id": lecture_id, "code": code, "number": ll})
 
+        time.sleep(PAGE_DELAY_SEC)
         page.goto(BASE + lp, wait_until="networkidle")
         html = page.content()
         seen_types: set[str] = set()
@@ -118,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"discover {code}: lectures={len(lecs)} contents={len(conts)}", file=sys.stderr)
             except Exception as e:  # noqa: BLE001 — 1 コース失敗は続行
                 print(f"discover {code} failed: {e}", file=sys.stderr)
+            time.sleep(COURSE_DELAY_SEC)
         browser.close()
 
     payload = {"year": year, "lectures": lectures, "contents": contents}

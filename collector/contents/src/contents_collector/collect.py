@@ -7,6 +7,7 @@ API（観察結果）:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ from .contract import LectureRef, assign_lecture_numbers, rel_content_path
 from .rate_limit import DailyBudget
 
 ASSIGN_LINK_RE = re.compile(r"/assignments/(\d+)/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)/")
+# Moocs 側への負荷軽減（大学からの注意あり。1 分あたりのリクエスト数を抑える）
+REQUEST_DELAY_SEC = 2.0
 
 
 @dataclass
@@ -54,6 +57,7 @@ async def fetch_problem_html(
 ) -> str:
     """Playwright の APIRequestContext 等で problem HTML を取得する。"""
     url = f"https://moocs.iniad.org/assignments/{year}/{course}/{assignment_id}/problem?lang=ja"
+    await asyncio.sleep(REQUEST_DELAY_SEC)
     resp = await request.get(url)
     if not resp.ok:
         raise RuntimeError(f"problem fetch failed: {resp.status} {url}")
@@ -104,6 +108,7 @@ async def fetch_assignment_status(
     """hidden / closed / open など。取得できなければ None。"""
     url = f"https://moocs.iniad.org/assignments/{year}/{course}/{assignment_id}/status"
     try:
+        await asyncio.sleep(REQUEST_DELAY_SEC)
         resp = await request.get(url)
         if not resp.ok:
             return None
