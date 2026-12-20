@@ -1,0 +1,97 @@
+# PR ごとのテスト
+# 方針:
+#   シークレットは使わない（フォークからの PR でも安全に動かせるように）。
+#   main のブランチ保護で workers / collector-contents / collector-slides を必須チェックにする想定。
+#   必須チェックが「待機中」のまま残ってマージできなくなるので、paths: で絞り込まないこと。
+#   pull_request_target には変えないこと（PR のコードがシークレット付きで動いてしまう）。
+
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.ref }}
+  # PR は新しい push が来たら古い実行を止める。main は全コミット分を残す
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  workers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: workers
+    steps:
+      - uses: actions/checkout@v4
+
+      # unpdf は Node 22 以上が必要（Node 20 では PDF の本文が空になる）
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: workers/.nvmrc
+          cache: npm
+          cache-dependency-path: workers/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      # wrangler のローカル D1 / R2（Miniflare）で動く。Cloudflare のアカウントは不要
+      - name: Integration tests
+        run: npm run test:integration
+
+  collector-contents:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: collector/contents
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: collector/contents/pyproject.toml
+
+      # テストにブラウザは要らないので playwright install はしない
+      - name: Install
+        run: python -m pip install -e .
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
+  collector-slides:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: collector/slides
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: collector/slides
+
+      # --locked: Cargo.lock と Cargo.toml がずれていたら失敗させる
+      - name: Unit tests
+        run: cargo test --locked

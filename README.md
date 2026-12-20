@@ -16,7 +16,7 @@ iniad_mcp_dev/
 │   └── contents/             # contents-collector (Python) — クイズ・課題収集
 ├── workers/                  # Cloudflare Workers (MCP + REST API)
 ├── db/                       # D1 スキーマ・マイグレーション
-└── .github/workflows/        # 毎日 0:00 の収集ジョブ
+└── .github/workflows/        # 収集ジョブ（毎日 JST 0:00 / 3:00）と PR ごとのテスト（test.yml）
 ```
 
 ## なぜラッパーが必要か
@@ -37,10 +37,13 @@ cargo build
 cd collector/contents
 uv sync   # または venv + pip install -e .
 
-# workers — TypeScript
+# workers — TypeScript（Node 22 以上。Node 20 だと PDF の本文抽出が空になる）
 cd workers
 npm install
+npm test
 ```
+
+PR を出すと `test` ワークフローが Workers・collector（Python / Rust）のテストを自動で実行する。
 
 現時点では骨格のみ。実装順は [docs/ROADMAP.md](./docs/ROADMAP.md) を参照。
 

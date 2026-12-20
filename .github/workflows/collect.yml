@@ -303,3 +303,41 @@ jobs:
             --jsonl ../collect-contents.jsonl \
             --remote \
             --retries 3
+
+  # ---------------------------------------------------------------
+  # 定期実行の結果を Issue で知らせる
+  #   失敗: ラベル collect-failure の Issue を 1 件だけ開き、続けて失敗したらコメントを追記
+  #   成功: 開いている Issue があれば閉じる
+  # リポジトリは公開なので、本文にはジョブ名と実行 URL だけを書く（ログは貼らない）
+  # 手動実行（workflow_dispatch）は実行した人が見ているので対象外
+  # ---------------------------------------------------------------
+  report:
+    needs: [delta, batch]
+    if: ${{ always() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # タイムアウトや途中停止は cancelled になることがあるので、失敗と同じに扱う
+          failed=$(jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key' <<<"$NEEDS" | paste -sd, -)
+          gh label create collect-failure --color d73a4a --description "定期収集の失敗（自動）" --force >/dev/null
+          open=$(gh issue list --label collect-failure --state open --limit 1 --json number --jq '.[0].number // empty')
+
+          if [ -n "$failed" ]; then
+            if [ -n "$open" ]; then
+              gh issue comment "$open" --body "$(printf '再び失敗しました（%s）\n%s' "$failed" "$RUN_URL")"
+            else
+              gh issue create --title "定期収集が失敗しています" --label collect-failure \
+                --body "$(printf '失敗したジョブ: %s\n実行ログ: %s\n\n次の定期実行が成功すると、この Issue は自動で閉じます。' "$failed" "$RUN_URL")"
+            fi
+          elif [ -n "$open" ]; then
+            gh issue close "$open" --comment "$(printf '復旧しました\n%s' "$RUN_URL")"
+          fi
