@@ -31,6 +31,20 @@ function bigrams(chars: string[]): string[] {
   return grams;
 }
 
+/** 検索語を、索引と同じ正規化をして空白・記号で区切った語の配列にする */
+export function queryTerms(query: string): string[] {
+  return normalize(query).match(SEGMENT) ?? [];
+}
+
+/**
+ * 本文に含まれる検索語の数（FTS でヒットしたスライドの、どのページに語があるかを調べる）。
+ * 索引と同じく正規化した本文での部分一致
+ */
+export function countTerms(text: string, terms: string[]): number {
+  const norm = normalize(text);
+  return terms.filter((t) => norm.includes(t)).length;
+}
+
 /** 索引用のトークン列（空白区切り） */
 export function toBigramText(text: string): string {
   return segments(text)

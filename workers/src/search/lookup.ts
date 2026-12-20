@@ -112,16 +112,22 @@ export function slidesR2Key(lectureId: string): string {
   return `${lectureId}/slides.pdf`;
 }
 
-export async function getSlidesMeta(
-  db: D1Database,
-  lectureId: string,
-): Promise<{ id: string; r2_key: string | null; title: string } | null> {
+export interface SlidesMeta {
+  id: string;
+  r2_key: string | null;
+  title: string;
+  /** NULL = 本文をまだ取り込んでいない */
+  text_status: "ok" | "no_text" | null;
+  page_count: number | null;
+}
+
+export async function getSlidesMeta(db: D1Database, lectureId: string): Promise<SlidesMeta | null> {
   const res = await db
     .prepare(
-      "SELECT id, r2_key, title FROM contents WHERE lecture_id = ?1 AND type = 'slide' LIMIT 1",
+      "SELECT id, r2_key, title, text_status, page_count FROM contents WHERE lecture_id = ?1 AND type = 'slide' LIMIT 1",
     )
     .bind(lectureId)
-    .all<{ id: string; r2_key: string | null; title: string }>();
+    .all<SlidesMeta>();
   return res.results?.[0] ?? null;
 }
 

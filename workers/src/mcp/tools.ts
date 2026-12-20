@@ -13,6 +13,7 @@ import {
   slidesR2Key,
 } from "../search/lookup.js";
 import { listCourses, searchContents } from "../search/query.js";
+import { getSlidePages, parsePageRange, takePages } from "../search/slides.js";
 
 export interface Env {
   DB: D1Database;
@@ -20,15 +21,20 @@ export interface Env {
   MOOCS_YEAR: string;
 }
 
+/** get_slides が 1 回で返す本文の上限（文字数）。超えたら next_page で続きを取らせる */
+export const MAX_SLIDE_CHARS = 15_000;
+
 const TOOLS = [
   {
     name: "search_content",
-    description: "講義コンテンツ（クイズ・課題）を日本語部分一致で検索する",
+    description:
+      "講義コンテンツ（クイズ・課題・スライド）を日本語部分一致で検索し、関連度順に返す。" +
+      "スライド本文でヒットしたら pages に語のあるページ番号が入るので、get_slides の pages に渡して本文を読む",
     inputSchema: {
       type: "object",
       properties: {
         q: { type: "string", description: "検索語（2文字以上の部分一致可）" },
-        type: { type: "string", enum: ["quiz", "assignment"] },
+        type: { type: "string", enum: ["quiz", "assignment", "slide"] },
         course: { type: "string", description: "コース CODE 例: INI201" },
         limit: { type: "number", description: "最大件数 1-50（範囲外はエラー）" },
       },
@@ -69,11 +75,18 @@ const TOOLS = [
   {
     name: "get_slides",
     description:
-      "講義スライド PDF の情報を返す。講義が存在しない／R2 に PDF がない場合はエラー",
+      "講義スライドの本文（ページごとのテキスト）と PDF の情報を返す。" +
+      `本文は 1 回に約 ${MAX_SLIDE_CHARS} 文字まで。続きがあれば next_page が入るので、pages にそのページから指定して呼び直す。` +
+      "text_status が pending（本文の取り込み待ち）や no_text（文字のない画像だけのスライド）のときは pages が空。" +
+      "講義が存在しない／R2 に PDF がない場合はエラー",
     inputSchema: {
       type: "object",
       properties: {
         lecture_id: { type: "string", description: "例: 2026/INI201/02" },
+        pages: {
+          type: "string",
+          description: '読むページ。"3"（1 ページ）/ "3-10"（範囲）/ "11-"（最後まで）。省略で先頭から',
+        },
       },
       required: ["lecture_id"],
     },
@@ -180,12 +193,42 @@ export async function mcpCallTool(
     if (!obj) {
       throw new Error(`slides not found: ${id}（R2 に ${key} がありません。未アップロードの可能性）`);
     }
-    return {
+    const pdf = {
       lecture_id: id,
+      title: meta?.title ?? "",
       r2_key: key,
       size: obj.size,
       uploaded: obj.uploaded.toISOString(),
       download_path: `/api/slides/${id}`,
+    };
+    if (!meta?.text_status) {
+      return {
+        ...pdf,
+        text_status: "pending",
+        page_count: meta?.page_count ?? null,
+        pages: [],
+        next_page: null,
+        message: "このスライドの本文はまだ取り込まれていません（毎日の収集で順に入ります）。PDF は download_path から取得できます",
+      };
+    }
+    if (meta.text_status === "no_text") {
+      return {
+        ...pdf,
+        text_status: "no_text",
+        page_count: meta.page_count,
+        pages: [],
+        next_page: null,
+        message: "このスライドには文字が入っていません（画像だけのページ）。内容は PDF を見てください",
+      };
+    }
+    const range = parsePageRange(args.pages, meta.page_count ?? 0);
+    const taken = takePages(await getSlidePages(env.DB, meta.id, range), range, MAX_SLIDE_CHARS);
+    return {
+      ...pdf,
+      text_status: "ok",
+      page_count: meta.page_count,
+      pages: taken.pages,
+      next_page: taken.nextPage,
     };
   }
   throw new Error(`unknown tool: ${name}`);

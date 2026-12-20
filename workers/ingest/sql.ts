@@ -22,6 +22,8 @@ export interface ContentRow {
   contentText: string;
   r2Key: string | null;
   sha256: string | null;
+  /** スライドの本文の状態（slides.pages.json を読めたときだけ）。本文そのものは slide_chunks に入れる */
+  slideText?: { status: "ok" | "no_text"; pageCount: number };
 }
 
 export interface BuildResult {
@@ -88,6 +90,10 @@ export function buildStatements(manifest: Manifest, contents: ContentRow[]): Bui
   for (const c of contents) {
     const managed = ["content_html", "content_text", "text_bg", "r2_key", "sha256"];
     if (c.title !== undefined) managed.unshift("title", "title_bg");
+    // 本文ファイルが無かったスライドは、前回取り込んだ本文の状態を残す
+    const slideText: Record<string, SqlValue> =
+      c.slideText === undefined ? {} : { text_status: c.slideText.status, page_count: c.slideText.pageCount };
+    managed.push(...Object.keys(slideText));
     const stmt = upsert(
       "contents",
       {
@@ -100,6 +106,7 @@ export function buildStatements(manifest: Manifest, contents: ContentRow[]): Bui
         text_bg: toBigramText(c.contentText),
         r2_key: c.r2Key,
         sha256: c.sha256,
+        ...slideText,
       },
       managed,
     );
